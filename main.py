@@ -1,6 +1,6 @@
 import json
 import braintrust
-from openai import OpenAI
+import anthropic
 from dotenv import load_dotenv
 from pydantic import BaseModel
 
@@ -9,8 +9,8 @@ load_dotenv()
 # Initialize Braintrust logger — all traces go to the "PlaylistGenerator" project
 logger = braintrust.init_logger(project="PlaylistGenerator")
 
-# Wrap OpenAI client: automatically traces model inputs, outputs, tokens, latency
-client = braintrust.wrap_openai(OpenAI())
+# Wrap Anthropic client: automatically traces model inputs, outputs, tokens, latency
+client = braintrust.wrap_anthropic(anthropic.Anthropic())
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are a helpful music assistant that creates playlists. "
@@ -103,50 +103,41 @@ MUSIC_CATALOG = [
     {"id": "50", "title": "Black",                    "artist": "Pearl Jam",                   "genre": "rock",       "mood": "melancholy",   "duration_sec": 342},
 ]
 
-# Tool definitions for OpenAI
+# Tool definitions for Anthropic (uses input_schema instead of parameters)
 TOOLS = [
     {
-        "type": "function",
-        "function": {
-            "name": "search_songs",
-            "description": "Search for songs in the catalog by genre or mood",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "genre": {"type": "string", "description": "Genre to filter by (e.g., rock, pop, electronic, classical, hip-hop, ambient, synth-pop, indie, reggae, soul, country, folk)"},
-                    "mood":  {"type": "string", "description": "Mood to filter by (e.g., energetic, calm, happy, motivational, melancholy)"},
-                },
-                "required": [],
+        "name": "search_songs",
+        "description": "Search for songs in the catalog by genre or mood",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "genre": {"type": "string", "description": "Genre to filter by (e.g., rock, pop, electronic, classical, hip-hop, ambient, synth-pop, indie, reggae, soul, country, folk)"},
+                "mood":  {"type": "string", "description": "Mood to filter by (e.g., energetic, calm, happy, motivational, melancholy)"},
             },
+            "required": [],
         },
     },
     {
-        "type": "function",
-        "function": {
-            "name": "get_song_details",
-            "description": "Get detailed information about a specific song by ID",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "song_id": {"type": "string", "description": "The ID of the song to look up"},
-                },
-                "required": ["song_id"],
+        "name": "get_song_details",
+        "description": "Get detailed information about a specific song by ID",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "song_id": {"type": "string", "description": "The ID of the song to look up"},
             },
+            "required": ["song_id"],
         },
     },
     {
-        "type": "function",
-        "function": {
-            "name": "create_playlist",
-            "description": "Create a playlist with the specified songs",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name":     {"type": "string", "description": "Name of the playlist"},
-                    "song_ids": {"type": "array", "items": {"type": "string"}, "description": "List of song IDs to include"},
-                },
-                "required": ["name", "song_ids"],
+        "name": "create_playlist",
+        "description": "Create a playlist with the specified songs",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name":     {"type": "string", "description": "Name of the playlist"},
+                "song_ids": {"type": "array", "items": {"type": "string"}, "description": "List of song IDs to include"},
             },
+            "required": ["name", "song_ids"],
         },
     },
 ]
@@ -240,31 +231,37 @@ def run_agent(user_request: str, system_prompt: str = None) -> dict:
         system_prompt = DEFAULT_SYSTEM_PROMPT
 
     result = AgentResult()
-
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user",   "content": user_request},
-    ]
+    messages = [{"role": "user", "content": user_request}]
 
     while True:
-        response = client.chat.completions.create(
-            model="gpt-4o-mini",
+        response = client.messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=4096,
+            system=system_prompt,
             messages=messages,
             tools=TOOLS,
         )
 
-        message = response.choices[0].message
+        # Collect any text from this turn
+        text_blocks = [b.text for b in response.content if b.type == "text"]
+        tool_use_blocks = [b for b in response.content if b.type == "tool_use"]
 
-        if not message.tool_calls:
-            print(f"\nAssistant: {message.content}")
-            result.response = message.content
+        if text_blocks:
+            print(f"\nAssistant: {' '.join(text_blocks)}")
+
+        # No tool calls — we're done
+        if response.stop_reason == "end_turn" or not tool_use_blocks:
+            result.response = " ".join(text_blocks)
             return result.model_dump()
 
-        messages.append(message)
+        # Append assistant turn (full content blocks)
+        messages.append({"role": "assistant", "content": response.content})
 
-        for tool_call in message.tool_calls:
-            tool_name = tool_call.function.name
-            arguments = json.loads(tool_call.function.arguments)
+        # Process each tool call and collect results
+        tool_results = []
+        for block in tool_use_blocks:
+            tool_name = block.name
+            arguments = block.input
 
             print(f"\n-> Calling tool: {tool_name}")
             print(f"   Arguments: {arguments}")
@@ -288,11 +285,14 @@ def run_agent(user_request: str, system_prompt: str = None) -> dict:
                 braintrust.current_span().log(scores=scores)
                 print(f"   [Braintrust] Online scores logged: {scores}")
 
-            messages.append({
-                "role": "tool",
-                "tool_call_id": tool_call.id,
+            tool_results.append({
+                "type": "tool_result",
+                "tool_use_id": block.id,
                 "content": tool_result,
             })
+
+        # Append all tool results as a single user turn
+        messages.append({"role": "user", "content": tool_results})
 
 
 def main():
