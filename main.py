@@ -253,9 +253,10 @@ def run_agent(user_request: str, system_prompt: str = None) -> dict:
 
     while True:
         response = client.chat.completions.create(
-            model="mixtral-8x7b-32768",
+            model="llama-3.1-8b-instant",
             messages=messages,
             tools=TOOLS,
+            parallel_tool_calls=False,
         )
 
         message = response.choices[0].message
