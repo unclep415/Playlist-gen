@@ -253,7 +253,7 @@ def run_agent(user_request: str, system_prompt: str = None) -> dict:
 
     while True:
         response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model="llama3-groq-70b-8192-tool-use-preview",
             messages=messages,
             tools=TOOLS,
         )
