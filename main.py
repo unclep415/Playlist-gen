@@ -20,7 +20,9 @@ client = braintrust.wrap_openai(OpenAI(
 DEFAULT_SYSTEM_PROMPT = (
     "You are a helpful music assistant that creates playlists. "
     "Use the available tools to search for songs and create playlists based on user requests. "
-    "Always search for songs first, then create a playlist with your selections."
+    "IMPORTANT: Call only ONE tool at a time. Wait for the result before calling the next tool. "
+    "Never call multiple tools in a single response. "
+    "First search for songs by mood or genre, then create a playlist with your selections."
 )
 
 
