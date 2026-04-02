@@ -253,13 +253,25 @@ def run_agent(user_request: str, system_prompt: str = None) -> dict:
         {"role": "user",   "content": user_request},
     ]
 
+    retry_count = 0
     while True:
-        response = client.chat.completions.create(
-            model="llama-3.1-8b-instant",
-            messages=messages,
-            tools=TOOLS,
-            parallel_tool_calls=False,
-        )
+        try:
+            response = client.chat.completions.create(
+                model="llama-3.3-70b-versatile",
+                messages=messages,
+                tools=TOOLS,
+                parallel_tool_calls=False,
+            )
+            retry_count = 0  # reset on success
+        except Exception as e:
+            if "tool_use_failed" in str(e) and retry_count < 3:
+                retry_count += 1
+                messages.append({
+                    "role": "user",
+                    "content": "Please call only ONE tool at a time. Do not combine multiple tool calls in a single response.",
+                })
+                continue
+            raise
 
         message = response.choices[0].message
 
